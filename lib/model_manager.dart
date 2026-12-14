@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PlatformDispatcher;
 import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,6 +12,33 @@ const _catalogUrl =
 
 const _selectedModelKey = 'selected_model_id';
 
+// ─── Transcription language ──────────────────────────────────────────────────
+
+const transcriptionLanguageKey = 'transcription_language';
+
+/// Language for models that need it set explicitly (Cohere Transcribe supports exactly these).
+/// Models with automatic language detection (Parakeet) ignore it.
+const transcriptionLanguages = <String, String>{
+  'de': 'Deutsch',
+  'en': 'English',
+  'fr': 'Français',
+  'es': 'Español',
+  'it': 'Italiano',
+  'pt': 'Português',
+  'nl': 'Nederlands',
+  'pl': 'Polski',
+  'el': 'Ελληνικά',
+  'ar': 'العربية',
+  'zh': '中文',
+  'ja': '日本語',
+  'ko': '한국어',
+  'vi': 'Tiếng Việt',
+};
+
+/// Display name of the phone's language if supported, else English.
+String defaultTranscriptionLanguageName() =>
+    transcriptionLanguages[PlatformDispatcher.instance.locale.languageCode] ?? transcriptionLanguages['en']!;
+
 // ─── Model definition ────────────────────────────────────────────────────────
 
 class ModelDefinition {
@@ -20,7 +48,7 @@ class ModelDefinition {
   final String repository;
   final String encoderUrl;
   final String decoderUrl;
-  final String joinerUrl;
+  final String? joinerUrl; // transducers only
   final String tokensUrl;
   final String? vadUrl;
   final String modelType;
@@ -33,7 +61,7 @@ class ModelDefinition {
     required this.repository,
     required this.encoderUrl,
     required this.decoderUrl,
-    required this.joinerUrl,
+    this.joinerUrl,
     required this.tokensUrl,
     this.vadUrl,
     this.modelType = 'transducer',
@@ -47,7 +75,7 @@ class ModelDefinition {
     repository: j['repository'],
     encoderUrl: j['encoder'],
     decoderUrl: j['decoder'],
-    joinerUrl: j['joiner'],
+    joinerUrl: j['joiner'] as String?,
     tokensUrl: j['tokens'],
     vadUrl: j['vad'] as String?,
     modelType: j['model_type'] as String? ?? 'transducer',
@@ -61,7 +89,7 @@ class ModelDefinition {
     'repository': repository,
     'encoder': encoderUrl,
     'decoder': decoderUrl,
-    'joiner': joinerUrl,
+    if (joinerUrl != null) 'joiner': joinerUrl,
     'tokens': tokensUrl,
     if (vadUrl != null) 'vad': vadUrl,
     'model_type': modelType,
@@ -71,7 +99,7 @@ class ModelDefinition {
   List<_ModelFile> get files => [
     _ModelFile('encoder.onnx', encoderUrl),
     _ModelFile('decoder.onnx', decoderUrl),
-    _ModelFile('joiner.onnx', joinerUrl),
+    if (joinerUrl != null) _ModelFile('joiner.onnx', joinerUrl!),
     _ModelFile('tokens.txt', tokensUrl),
     if (vadUrl != null) _ModelFile('silero_vad.onnx', vadUrl!),
   ];
@@ -237,6 +265,13 @@ class ModelManager {
   }
 
   // ─── Persistence ───────────────────────────────────────────────────────────
+
+  /// ISO code of the chosen transcription language (the setting stores the display name).
+  static Future<String> getTranscriptionLanguage() async {
+    final prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString(transcriptionLanguageKey) ?? defaultTranscriptionLanguageName();
+    return transcriptionLanguages.entries.firstWhere((e) => e.value == name, orElse: () => const MapEntry('en', '')).key;
+  }
 
   static Future<String?> getSelectedId() async {
     final prefs = await SharedPreferences.getInstance();

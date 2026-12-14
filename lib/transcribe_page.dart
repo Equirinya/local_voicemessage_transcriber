@@ -77,7 +77,9 @@ class _TranscribePageState extends State<TranscribePage> {
       }
 
       // Stream segments as they arrive from the isolate.
-      await for (final seg in transcribeStream(convertedPath, active!.path, active.def.modelType, streaming: active.def.streaming)) {
+      final language = await ModelManager.getTranscriptionLanguage();
+      await for (final seg in transcribeStream(convertedPath, active!.path, active.def.modelType,
+          streaming: active.def.streaming, language: language)) {
         if (!mounted) break;
         setState(() => segments.add(seg));
       }

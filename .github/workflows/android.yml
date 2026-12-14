@@ -1,10 +1,10 @@
 ###necessary github action repository variables:
-#BUNDLE_ID
+#ANDROID_BUNDLE_ID   de.equirinya.chat_transcribe_shorten
 #KEY_ALIAS
 #FLUTTER_VERSION
 
 ###necessary github action repository secrets:
-#GOOGLE_PLAY_SERVICE_ACCOUNT_JSON  see see https://github.com/marketplace/actions/upload-android-release-to-play-store
+#GOOGLE_PLAY_SERVICE_ACCOUNT_JSON  see https://github.com/marketplace/actions/upload-android-release-to-play-store
 #KEYSTORE_BASE64
 #KEYSTORE_PASSWORD
 #KEY_PASSWORD
@@ -13,6 +13,21 @@ name: Android Build and Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      track:
+        description: 'Google Play track (production = the public release)'
+        type: choice
+        options: [internal, alpha, beta, production]
+        default: production
+      status:
+        description: 'Release status (draft until the app is published once in the Play Console; completed rolls it out)'
+        type: choice
+        options: [draft, completed]
+        default: completed
+      apk:
+        description: 'Also build an APK and attach it to the GitHub release (Play only needs the app bundle)'
+        type: boolean
+        default: false
 
 jobs:
   android_deployment:
@@ -23,18 +38,28 @@ jobs:
     steps:
       # Step 1: Checkout Code
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       # Step 2: Setup Java
       - name: Set up Java
-        uses: actions/setup-java@v3
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
+      # Keeps Gradle's downloads (Gradle itself, the Kotlin compiler, the
+      # libraries) between runs, so a run only has to fetch what is new.
+      # Saved on every branch (not only master) and also after a failed
+      # build, so whatever one run got through is not downloaded again.
+      - name: Cache Gradle downloads
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          cache-read-only: false
+
       # Step 3: Set up Flutter SDK
       - name: Set up Flutter SDK
-        uses: flutter-actions/setup-flutter@v3
+        uses: flutter-actions/setup-flutter@v4
         env:
           FLUTTER_VERSION: ${{ vars.FLUTTER_VERSION }}
         with:
@@ -78,19 +103,40 @@ jobs:
           echo "version=$VERSION" >> $env:GITHUB_OUTPUT
           echo "build_number=$BUILD_NUMBER" >> $env:GITHUB_OUTPUT
 
-      # Step 8: Build APK
+      # Step 8: Build APK, only when asked for in Run workflow.
       - name: Build APK
+        if: ${{ inputs.apk }}
         run: |
-          flutter build apk --release `
-            --build-number=$env:BUILD_NUMBER `
-            --build-name=$env:VERSION
+          # Downloads from GitHub's release servers time out now and then
+          # (504); try again a few times, waiting a bit longer each time.
+          for ($try = 1; $try -le 4; $try++) {
+            flutter build apk --release `
+              --build-number=$env:BUILD_NUMBER `
+              --build-name=$env:VERSION
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            if ($try -lt 4) {
+              Write-Output "Build failed (try $try of 4), trying again in $($try * 60) s"
+              Start-Sleep -Seconds ($try * 60)
+            }
+          }
+          exit 1
 
       # Step 9: Build App Bundle
       - name: Build App Bundle
         run: |
-          flutter build appbundle --release `
-            --build-number=$env:BUILD_NUMBER `
-            --build-name=$env:VERSION
+          # Downloads from GitHub's release servers time out now and then
+          # (504); try again a few times, waiting a bit longer each time.
+          for ($try = 1; $try -le 4; $try++) {
+            flutter build appbundle --release `
+              --build-number=$env:BUILD_NUMBER `
+              --build-name=$env:VERSION
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            if ($try -lt 4) {
+              Write-Output "Build failed (try $try of 4), trying again in $($try * 60) s"
+              Start-Sleep -Seconds ($try * 60)
+            }
+          }
+          exit 1
 
       # Step 10: Create Release and Upload Assets
       - name: Create Release and Upload Assets
@@ -101,32 +147,44 @@ jobs:
           $TAG_NAME = "v$VERSION"
           $APK_PATH = "build/app/outputs/flutter-apk/app-release.apk"
           $AAB_PATH = "build/app/outputs/bundle/release/app-release.aab"
+          # The APK only when it was built.
+          $FILES = @($AAB_PATH)
+          if ("${{ inputs.apk }}" -eq "true") { $FILES += $APK_PATH }
 
           # 1. Check if release already exists.
           # If it does, just upload the assets to the existing release.
           if (gh release view "$TAG_NAME" 2>$null) {
             Write-Output "Release $TAG_NAME exists. Uploading assets..."
-            gh release upload "$TAG_NAME" "$APK_PATH" --clobber
-            gh release upload "$TAG_NAME" "$AAB_PATH" --clobber
+            foreach ($FILE in $FILES) { gh release upload "$TAG_NAME" "$FILE" --clobber }
           } else {
             # 2. Create new release and attach assets in one step
             Write-Output "Creating release $TAG_NAME..."
-            gh release create "$TAG_NAME" "$APK_PATH" "$AAB_PATH" `
+            gh release create "$TAG_NAME" @FILES `
               --title "Release $TAG_NAME" `
               --draft=true `
               --prerelease=false `
               --generate-notes
           }
 
-      # Step 11: Upload AAB to Google Play (Internal Testing)
+      # Step 11: Upload AAB to Google Play, to the track chosen in Run workflow.
+      # Before the first upload through the API: upload one AAB by hand in the
+      # Play Console (Testing -> Internal testing -> Create new release), and
+      # invite the service account under Users and permissions with access to
+      # this app ("Release apps to testing tracks", plus "Release to
+      # production" for production). Otherwise the API answers "The caller
+      # does not have permission".
+      # Play only accepts draft releases while the app itself is still a
+      # draft; choose completed once the app is published.
       - name: Upload to Google Play
+        env:
+          ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: true
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: ${{ vars.BUNDLE_ID }}
+          packageName: ${{ vars.ANDROID_BUNDLE_ID }}
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
-          track: internal
-          status: completed
+          tracks: ${{ inputs.track }}
+          status: ${{ inputs.status }}
 
       # Step 12: Cleanup
       - name: Cleanup

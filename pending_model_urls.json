@@ -1,0 +1,14 @@
+[
+  {
+    "id": "cohere_transcribe_2_nano_int8",
+    "name": "Cohere Transcribe 2.0 Nano (14 languages)",
+    "streaming": false,
+    "model_type": "cohere_transcribe",
+    "license": "Apache-2.0",
+    "repository": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano",
+    "encoder": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/main/cohere-encoder.int8.onnx",
+    "decoder": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/main/cohere-decoder.int8.onnx",
+    "tokens": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/main/tokens.txt",
+    "vad": "https://huggingface.co/deepghs/silero-vad-onnx/resolve/main/silero_vad.onnx"
+  }
+]

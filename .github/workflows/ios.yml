@@ -5,11 +5,36 @@
 ### setup in appstoreconnect:
 #if not exisiting yet, create a distribution certificate: https://mzansibytes.com/2021/08/28/create-apple-developer-certificates-on-windows/, then [Convert]::ToBase64String([IO.File]::ReadAllBytes("ExportedCertificate.pfx")) | Out-File "ExportedCertificate_base64.txt"
 
-#create Identifier:  (APP-IDs/APP/) add Push Notifications, Sign In with Apple
-#then change bundle id in Step 8 below
+#create Identifier:  (APP-IDs/APP/) de.equirinya.chatTranscribeShorten; no capabilities needed
 #create Provisioning Profile: Distribution/App Store Connect then [Convert]::ToBase64String([IO.File]::ReadAllBytes("AppName.mobileprovision")) | Out-File "AppName_base64.txt"
-#copy Provisioning Profile name to Step 5 & 8 below
 #create App in App Store Connect
+
+### the same on linux (no mac or windows needed):
+#1. key and certificate signing request (keep distribution.key private, never commit it):
+#   openssl genrsa -out distribution.key 2048
+#   openssl req -new -key distribution.key -out distribution.csr -subj "/emailAddress=YOUR_APPLE_ID_EMAIL/CN=YOUR_NAME/C=DE"
+#2. https://developer.apple.com/account/resources/certificates/add -> Apple Distribution -> upload distribution.csr -> download distribution.cer
+#3. turn it into a .p12 with a password (the 3DES/SHA1 options keep it importable by the macOS keychain on the runner;
+#   OpenSSL 3's default AES encryption can fail there with "MAC verification failed"):
+#   openssl x509 -inform DER -in distribution.cer -out distribution.pem
+#   openssl pkcs12 -export -inkey distribution.key -in distribution.pem -out distribution.p12 -name "Apple Distribution" \
+#     -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -passout pass:YOUR_P12_PASSWORD
+#   check it: openssl pkcs12 -in distribution.p12 -nokeys -passin pass:YOUR_P12_PASSWORD | openssl x509 -noout -subject -enddate
+#4. base64 without line breaks (what BUILD_CERTIFICATE_BASE64 and BUILD_PROVISION_PROFILE_BASE64 expect):
+#   base64 -w0 distribution.p12 > distribution_base64.txt
+#   base64 -w0 YOUR_PROFILE.mobileprovision > YOUR_PROFILE_base64.txt
+#5. optionally set the secrets and variables straight from the shell with the github cli (gh auth login first):
+#   gh secret set BUILD_CERTIFICATE_BASE64 < distribution_base64.txt
+#   gh secret set BUILD_PROVISION_PROFILE_BASE64 < YOUR_PROFILE_base64.txt
+#   gh secret set P12_PASSWORD --body "YOUR_P12_PASSWORD"
+#   gh secret set KEYCHAIN_PASSWORD --body "$(openssl rand -base64 24)"
+#   gh secret set APPSTORE_API_PRIVATE_KEY < AuthKey_XXXXXXXXXX.p8
+#   gh secret set APPSTORE_API_KEY_ID --body "XXXXXXXXXX"; gh secret set APPSTORE_ISSUER_ID --body "..."; gh secret set TEAM_ID --body "YOUR_TEAM_ID"
+#   gh variable set BUNDLE_ID --body "de.equirinya.chatTranscribeShorten"; gh variable set PROVISIONING_PROFILE_NAME --body "YOUR_PROFILE"
+#   gh variable set DEPLOYMENT_TARGET --body "15.0"
+#   gh variable set FLUTTER_VERSION --body "3.47.9"
+#6. start the build: gh workflow run ios.yml --ref master   (follow it with: gh run watch)
+#   delete the local .key/.p12/base64 files afterwards or keep them somewhere safe; the .cer expires after a year
 
 
 ### necessary github action repository secrets:
@@ -28,12 +53,27 @@
 #KEYCHAIN_PASSWORD #can be set freely
 
 ###necessary github action repository variables:
-#BUNDLE_ID
-#PROVISIONING_PROFILE_NAME
+#BUNDLE_ID   de.equirinya.chatTranscribeShorten
+#PROVISIONING_PROFILE_NAME   name of the App Store provisioning profile
 #DEPLOYMENT_TARGET
 #FLUTTER_VERSION
 
-### if youre using FirebaseFirestore including the precombiled binaries in the Podfile speeds up the build a lot: https://github.com/invertase/firestore-ios-sdk-frameworks
+###make sure ios/Runner/ExportOptions-Template.plist exists
+
+##ios/Runner.xcodeproj/project.pbxproj needs manual signing, which the ExportOption.plist should set but currently does not, see https://github.com/flutter/flutter/issues/113977
+#this project still uses automatic signing, so step 8.5 patches it on the runner from the variables above.
+#alternatively set these by hand for all configurations where the bundleIdentifier does not end in RunnerTests and drop step 8.5:
+
+#CODE_SIGN_IDENTITY = "Apple Development";
+#"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";  #or IOS Distribution or Iphone Distribution
+#CODE_SIGN_STYLE = Manual;
+#PRODUCT_BUNDLE_IDENTIFIER = ; #set
+#DEVELOPMENT_TEAM = "";
+#"DEVELOPMENT_TEAM[sdk=iphoneos*]" = ; #set
+#IPHONEOS_DEPLOYMENT_TARGET = 15.0;  #also the platform in ios/Podfile
+#PROVISIONING_PROFILE_SPECIFIER = "";
+#"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = ""; #set
+
 
 name: iOS Build and Deploy
 
@@ -42,18 +82,18 @@ on:
 
 jobs:
   ios_deployment:
-    runs-on: macos-latest
+    runs-on: macos-26
     permissions:
       contents: write
 
     steps:
       # Step 1: Checkout Code
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       # Step 2: Set up Flutter SDK
       - name: Set up Flutter SDK
-        uses: flutter-actions/setup-flutter@v3
+        uses: flutter-actions/setup-flutter@v4
         env:
           FLUTTER_VERSION: ${{ vars.FLUTTER_VERSION }}
         with:
@@ -73,6 +113,11 @@ jobs:
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
           security create-keychain -p "$KEYCHAIN_PASSWORD" $RUNNER_TEMP/app-signing.keychain-db
+          # A new keychain locks itself after 5 minutes without use. Once the
+          # archive runs past that, codesign waits for a password dialog no one
+          # can answer and the build hangs until the timeout. Keep it unlocked
+          # for 6 hours instead.
+          security set-keychain-settings -lut 21600 $RUNNER_TEMP/app-signing.keychain-db
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" $RUNNER_TEMP/app-signing.keychain-db
           security list-keychain -d user -s $RUNNER_TEMP/app-signing.keychain-db
 
@@ -83,7 +128,7 @@ jobs:
           PROVISIONING_PROFILE_NAME: ${{ vars.PROVISIONING_PROFILE_NAME }}
         run: |
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          echo "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/$PROVISIONING_PROFILE_NAME.mobileprovision
+          echo "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/"$PROVISIONING_PROFILE_NAME".mobileprovision
 
       # Step 6: Configure Distribution Certificate
       - name: Configure Distribution Certificate
@@ -110,42 +155,16 @@ jobs:
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "build_number=$BUILD_NUMBER" >> $GITHUB_OUTPUT
 
-      # Step 8: Generate ExportOptions.plist
+      # Step 8: Generate ExportOptions.plist from Template
       - name: Generate ExportOptions.plist
         env:
+          EXPORT_METHOD: "app-store-connect"
+          EXPORT_DESTINATION: "export"
           BUNDLE_ID: ${{ vars.BUNDLE_ID }}
           PROVISIONING_PROFILE: ${{ vars.PROVISIONING_PROFILE_NAME }}
           TEAM_ID: ${{ secrets.TEAM_ID }}
         run: |
-          cat > ios/Runner/ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>compileBitcode</key>
-              <false/>
-              <key>destination</key>
-              <string>export</string>
-              <key>method</key>
-              <string>app-store-connect</string>
-              <key>provisioningProfiles</key>
-              <dict>
-                 <key>${BUNDLE_ID}</key>
-                 <string>${PROVISIONING_PROFILE}</string>
-              </dict>
-              <key>signingCertificate</key>
-              <string>Apple Distribution</string>
-              <key>signingStyle</key>
-              <string>manual</string>
-              <key>stripSwiftSymbols</key>
-              <true/>
-              <key>teamID</key>
-              <string>${TEAM_ID}</string>
-              <key>thinning</key>
-              <string>&lt;none&gt;</string>
-          </dict>
-          </plist>
-          EOF
+          envsubst < ios/Runner/ExportOptions-Template.plist > ios/Runner/ExportOptions.plist
 
       # Step 8.5: Patch project.pbxproj for Manual Signing, this should be set by the ExportOption.plist but are currently not, see https://github.com/flutter/flutter/issues/113977
       - name: Patch project.pbxproj for Manual Signing
@@ -190,10 +209,13 @@ jobs:
           print("project.pbxproj patched successfully")
           EOF
 
-      # Step 9: Build IPA (can add --verbose for more logging)
+      # Step 9: Build IPA. Verbose: without it Flutter prints nothing while
+      # Xcode runs, so a build that hangs until the timeout shows no trace of
+      # where it stopped.
       - name: Build IPA
         run: |
           flutter build ipa \
+            --verbose \
             --release \
             --build-number=$BUILD_NUMBER \
             --build-name=$VERSION \

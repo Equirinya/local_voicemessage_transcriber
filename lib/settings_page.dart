@@ -51,6 +51,16 @@ class _SettingsPageState extends State<SettingsPage> {
         padding: const EdgeInsets.only(bottom: 128),
         children: [
           ModelSettingsPage(onSelectionChanged: (ModelDefinition? selected) {}),
+          SettingsSubPageCategory(title: "Transcription", settings: [
+            StringSelectionSetting(
+              setting: transcriptionLanguageKey,
+              title: "Language",
+              subtitle: "Used by models that need a fixed language (Cohere). Parakeet detects the language automatically.",
+              icon: Icons.translate,
+              options: transcriptionLanguages.values.toList(),
+              fallback: defaultTranscriptionLanguageName(),
+            ),
+          ]),
           SettingsSubPageCategory(title: "About", settings: [
             FutureBuilder<String>(
               future: ModelManager.downloadedModelsAttribution(),
