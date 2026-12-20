@@ -66,9 +66,29 @@ class _HomePageState extends State<HomePage> {
   int selectedText = 0;
 
   PlayerWaveStyle waveStyle = PlayerWaveStyle(scaleFactor: 120);
+
+  /// The package draws white waves by default, which vanish on the light player card. Use the
+  /// card's text colour instead: dimmed for the unplayed part, full for the played part.
+  PlayerWaveStyle waveStyleFor(ColorScheme colors) => PlayerWaveStyle(
+    scaleFactor: waveStyle.scaleFactor,
+    spacing: waveStyle.spacing,
+    waveThickness: waveStyle.waveThickness,
+    fixedWaveColor: colors.onTertiaryContainer.withValues(alpha: 0.35),
+    liveWaveColor: colors.onTertiaryContainer,
+    seekLineColor: colors.onTertiaryContainer,
+  );
   PlayerController playerController = PlayerController();
-  late StreamSubscription<PlayerState> playerStateSubscription;
-  late StreamSubscription<int> playerDurationSubscription;
+  StreamSubscription<PlayerState>? playerStateSubscription;
+  StreamSubscription<int>? playerDurationSubscription;
+  StreamSubscription<void>? playerCompletionSubscription;
+
+  /// Playback position for the follow-along text; null until playback starts or a word
+  /// is tapped, and again after the message has played to the end.
+  final ValueNotifier<Duration?> followAlongPosition = ValueNotifier(null);
+
+  /// The follow-along text greys out unplayed words only once playback was started or a word
+  /// was tapped; before that the whole transcript is shown normally.
+  bool followAlongActive = false;
   Duration playerTime = Duration.zero;
   double playerRate = 1.0;
 
@@ -81,15 +101,40 @@ class _HomePageState extends State<HomePage> {
   dispose() {
     super.dispose();
     _intentDataStreamSubscription.cancel();
-    playerStateSubscription.cancel();
-    playerDurationSubscription.cancel();
+    playerStateSubscription?.cancel();
+    playerDurationSubscription?.cancel();
+    playerCompletionSubscription?.cancel();
+    followAlongPosition.dispose();
+    final player = playerController;
+    _guardPlayer(() async => player.dispose());
+  }
+
+  /// audio_waveforms leaves some of its futures without error handlers (waveform
+  /// extraction, dispose), so a failure there would surface as an unhandled
+  /// exception. Run player calls whose result nobody awaits in a guarded zone.
+  void _guardPlayer(Future<void> Function() body) {
+    runZonedGuarded(body, (e, _) => debugPrint('Audio player error: $e'));
+  }
+
+  void _attachPlayer() {
+    playerStateSubscription = playerController.onPlayerStateChanged.listen((playerState) async {
+      setState(() {});
+      playerTime = Duration(milliseconds: await playerController.getDuration(playerState.isPlaying ? DurationType.current : DurationType.max));
+    });
+    playerDurationSubscription = playerController.onCurrentDurationChanged.listen((ms) async {
+      if (followAlongActive) followAlongPosition.value = Duration(milliseconds: ms);
+      setState(() {
+        playerTime = Duration(milliseconds: ms);
+      });
+    });
+    playerCompletionSubscription = playerController.onCompletion.listen((_) {
+      followAlongActive = false;
+      followAlongPosition.value = null;
+    });
   }
 
   void asyncInit() async {
     final active = await ModelManager.getActiveModel();
-    if (active == null) {
-      await ModelDownloadDialog.show(context);
-    }
 
     // For sharing images coming from outside the app while the app is in the memory
     _intentDataStreamSubscription = FlutterSharingIntent.instance.getMediaStream().listen(
@@ -114,19 +159,19 @@ class _HomePageState extends State<HomePage> {
       newFile(value.firstOrNull?.value);
     });
 
-    playerStateSubscription = playerController.onPlayerStateChanged.listen((playerState) async {
-      setState(() {});
-      playerTime = Duration(milliseconds: await playerController.getDuration(playerState.isPlaying ? DurationType.current : DurationType.max));
-    });
-    playerDurationSubscription = playerController.onCurrentDurationChanged.listen((ms) async {
-      setState(() {
-        playerTime = Duration(milliseconds: ms);
-      });
-    });
+    _attachPlayer();
 
     setState(() {
       initialized = true;
     });
+
+    // Ask for a model once the start screen is drawn, so the dialog has the app behind it
+    // (not a black screen). Not awaited, so shared files still arrive meanwhile.
+    if (active == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ModelDownloadDialog.show(context);
+      });
+    }
   }
 
   void reset() async {
@@ -141,14 +186,35 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> newFile(String? path) async {
     if (path == null) return;
-    playerController.preparePlayer(
-      path: path,
-      shouldExtractWaveform: true,
-      noOfSamples: waveStyle.getSamplesForWidth(MediaQuery.of(context).size.width * 0.5),
-    );
+    // A PlayerController can't load a second file: audio_waveforms 2.0.2 stops the
+    // first, already released waveform extractor again and throws "codec is
+    // released already". So every file gets a fresh controller. The new one is
+    // created before the old one is disposed, which keeps the plugin's shared
+    // streams alive.
+    final old = playerController;
+    playerStateSubscription?.cancel();
+    playerDurationSubscription?.cancel();
+    playerCompletionSubscription?.cancel();
+    // Position updates every 100 ms (default 200) so the follow-along text moves smoothly.
+    playerController = PlayerController()..updateFrequency = UpdateFrequency.medium;
+    _attachPlayer();
+    _guardPlayer(() async => old.dispose());
+    followAlongActive = false;
+    followAlongPosition.value = null;
+
+    final noOfSamples = waveStyle.getSamplesForWidth(MediaQuery.of(context).size.width * 0.5);
+    final player = playerController;
+    _guardPlayer(() async {
+      await player.preparePlayer(path: path, shouldExtractWaveform: true, noOfSamples: noOfSamples);
+      // Keep the player alive at the end (the default releases it), so tapping a word
+      // or pressing play still works after the message has been played once.
+      await player.setFinishMode(finishMode: FinishMode.pause);
+    });
     setState(() {
       reset();
       filePath = path;
+      playerTime = Duration.zero;
+      playerRate = 1.0;
     });
   }
 
@@ -183,7 +249,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    if (!initialized) return const Center(child: CupertinoActivityIndicator());
+    if (!initialized) return const Scaffold(body: Center(child: CupertinoActivityIndicator()));
     return Scaffold(
       body: IndexedStack(
         index: page,
@@ -209,16 +275,18 @@ class _HomePageState extends State<HomePage> {
                                         playerController.playerState.isPlaying
                                             ? await playerController.pausePlayer()
                                             : await playerController.startPlayer();
+                                        followAlongActive = true;
                                         setState(() {});
                                       },
                                       icon: Icon(playerController.playerState.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded),
                                     ),
                                     Expanded(
                                       child: AudioFileWaveforms(
+                                        key: ObjectKey(playerController),
                                         playerController: playerController,
                                         waveformType: WaveformType.fitWidth,
                                         animationDuration: const Duration(milliseconds: 100),
-                                        playerWaveStyle: waveStyle,
+                                        playerWaveStyle: waveStyleFor(Theme.of(context).colorScheme),
                                         enableSeekGesture: true,
                                         size: Size(MediaQuery.of(context).size.width * 0.9 - (4 * 48), MediaQuery.of(context).size.height * 0.05),
                                       ),
@@ -314,34 +382,39 @@ class _HomePageState extends State<HomePage> {
                             });
                           },
                           audioJumpTo: (int ms) async {
+                            followAlongActive = true;
+                            followAlongPosition.value = Duration(milliseconds: ms);
                             await playerController.seekTo(ms);
                           },
+                          playbackPosition: followAlongPosition,
                         ),
                       ),
                     ],
                   )
                 : Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Center(
-                        child: SizedBox(
-                          width: MediaQuery.of(context).size.width * 0.6,
-                          child: Text("Share a voice message to get started or select from your files:", textAlign: TextAlign.center,),
+                      Expanded(
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Center(
+                              child: SizedBox(
+                                width: MediaQuery.of(context).size.width * 0.6,
+                                child: Text("Share a voice message to get started or select from your files:", textAlign: TextAlign.center,),
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                            FilledButton.icon(
+                              onPressed: () async {
+                                final result = await FilePicker.pickFiles(type: FileType.audio, allowMultiple: false);
+                                final path = result?.files.single.path;
+                                if (path != null) newFile(path);
+                              },
+                              icon: const Icon(Icons.audio_file),
+                              label: const Text("Select File"),
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                      FilledButton.icon(
-                        onPressed: () async {
-                          final result = await FilePicker.pickFiles(type: FileType.audio, allowMultiple: false);
-
-                          if (result != null && result.files.single.path != null) {
-                            setState(() {
-                              filePath = result.files.single.path;
-                            });
-                          }
-                        },
-                        icon: const Icon(Icons.audio_file),
-                        label: const Text("Select File"),
                       ),
                     ],
                   ),

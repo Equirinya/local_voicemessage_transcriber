@@ -50,8 +50,8 @@ class _SettingsPageState extends State<SettingsPage> {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 128),
         children: [
-          ModelSettingsPage(onSelectionChanged: (ModelDefinition? selected) {}),
           SettingsSubPageCategory(title: "Transcription", settings: [
+            const ModelSettingsPage(),
             StringSelectionSetting(
               setting: transcriptionLanguageKey,
               title: "Language",
@@ -80,7 +80,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ListTile(
               title: Text("Privacy Policy"),
               leading: Icon(Icons.shield_outlined),
-              onTap: () => launchUrl(Uri.parse("https://raw.githubusercontent.com/Equirinya/local_voicemessage_transcriber/master/privacy_policy.md")),
+              onTap: () => launchUrl(Uri.parse("https://equirinya.github.io/local_voicemessage_transcriber/privacy.html")),
             ),
           ])
         ],

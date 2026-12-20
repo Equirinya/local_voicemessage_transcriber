@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.0.0+200
+version: 3.0.0+300
 
 environment:
   sdk: ^3.11.5
@@ -46,6 +46,8 @@ dependencies:
   shared_preferences: ^2.5.5
   url_launcher: ^6.3.2
   package_info_plus: ^9.0.1
+  transcribe_cpp: ^0.2.0
+  ffi: ^2.2.0
 
 dev_dependencies:
   flutter_test:
@@ -57,6 +59,8 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  integration_test:
+    sdk: flutter
 
 
 #flutter pub get
@@ -231,6 +235,7 @@ flutter:
   # To add assets to your application, add an assets section, like this:
   assets:
     - assets/icon/
+    - current_model_urls.json
 
   #   - images/a_dot_ham.jpeg
 

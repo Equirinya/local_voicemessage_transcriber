@@ -1,16 +1,42 @@
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
-import 'dart:ui' show PlatformDispatcher;
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 //reference: https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
 
-const _catalogUrl =
-    'https://raw.githubusercontent.com/Equirinya/local_voicemessage_transcriber/master/current_model_urls.json';
+const _catalogUrl = 'https://raw.githubusercontent.com/Equirinya/local_voicemessage_transcriber/master/current_model_urls.json';
+
+const _bundledCatalog = 'current_model_urls.json';
 
 const _selectedModelKey = 'selected_model_id';
+const _measuredRtfKey = 'measured_rtf';
+
+/// Transcriptions shorter than this aren't used to measure the speed: too noisy.
+const minMeasuredAudio = Duration(seconds: 5);
+
+/// How fast [def] will run on this phone, as a real-time factor (recognition time / audio length).
+///
+/// The catalog's numbers were measured on one phone (Galaxy S22). A model already used here
+/// gets its own measurement. Any other model gets its catalog number scaled by how much faster
+/// or slower this phone was than the S22 for the models it did use. A phone with no
+/// measurements yet gets the catalog number.
+({double rtf, bool measured})? estimateRtf(ModelDefinition def, Map<String, double> measured, Iterable<ModelDefinition> catalog) {
+  final own = measured[def.id];
+  if (own != null) return (rtf: own, measured: true);
+  if (def.rtf == null) return null;
+  final ratios = [
+    for (final d in catalog)
+      if (d.rtf != null && d.rtf! > 0 && measured[d.id] != null) measured[d.id]! / d.rtf!,
+  ]..sort();
+  if (ratios.isEmpty) return (rtf: def.rtf!, measured: false);
+  final median = ratios.length.isOdd ? ratios[ratios.length ~/ 2] : (ratios[ratios.length ~/ 2 - 1] + ratios[ratios.length ~/ 2]) / 2;
+  return (rtf: def.rtf! * median.clamp(0.2, 10.0), measured: false);
+}
 
 // ─── Transcription language ──────────────────────────────────────────────────
 
@@ -41,45 +67,97 @@ String defaultTranscriptionLanguageName() =>
 
 // ─── Model definition ────────────────────────────────────────────────────────
 
+/// Speech engine that runs a model.
+const sherpaEngine = 'sherpa';
+const transcribeCppEngine = 'transcribe_cpp';
+
+/// Whether this device can run [engine]. transcribe.cpp only ships native builds for 64-bit
+/// Android (arm64, x86_64) and iOS, so older 32-bit Android phones only get the sherpa models.
+/// [abi] is for tests; it defaults to the ABI the app runs as.
+bool engineSupported(String engine, [Abi? abi]) {
+  if (engine != transcribeCppEngine) return true;
+  abi ??= Abi.current();
+  return const {Abi.androidArm64, Abi.androidX64, Abi.iosArm64, Abi.iosX64}.contains(abi);
+}
+
+/// Quality tiers shown on the slider, in order.
+const modelTiers = ['base', 'high', 'ultra'];
+const modelTierNames = {'base': 'Base', 'high': 'High', 'ultra': 'Ultra'};
+
 class ModelDefinition {
   final String id;
   final String name;
   final String license;
   final String repository;
-  final String encoderUrl;
-  final String decoderUrl;
-  final String? joinerUrl; // transducers only
-  final String tokensUrl;
+
+  /// [sherpaEngine] (ONNX encoder/decoder/joiner files) or [transcribeCppEngine] (one GGUF file).
+  final String engine;
+  final String? encoderUrl;
+  final String? decoderUrl;
+  final String? joinerUrl; // sherpa transducers only
+  final String? tokensUrl;
+  final String? modelUrl; // transcribe.cpp GGUF
   final String? vadUrl;
   final String modelType;
   final bool streaming;
+
+  /// Quality tier for the slider ('base', 'high', 'ultra'); null = only in the full list.
+  final String? tier;
+
+  /// ISO codes of the supported languages.
+  final List<String> languages;
+
+  /// Estimated processing time per second of audio on a phone (real-time factor).
+  final double? rtf;
+
+  /// Download size in MB, for display before downloading.
+  final int? sizeMb;
 
   const ModelDefinition({
     required this.id,
     required this.name,
     required this.license,
     required this.repository,
-    required this.encoderUrl,
-    required this.decoderUrl,
+    this.engine = sherpaEngine,
+    this.encoderUrl,
+    this.decoderUrl,
     this.joinerUrl,
-    required this.tokensUrl,
+    this.tokensUrl,
+    this.modelUrl,
     this.vadUrl,
     this.modelType = 'transducer',
     this.streaming = false,
+    this.tier,
+    this.languages = const [],
+    this.rtf,
+    this.sizeMb,
   });
+
+  bool get isTranscribeCpp => engine == transcribeCppEngine;
+
+  /// Whether this device can run the model (see [engineSupported]).
+  bool get isSupported => engineSupported(engine);
+
+  String get engineName => isTranscribeCpp ? 'transcribe.cpp' : 'sherpa-onnx';
 
   factory ModelDefinition.fromJson(Map<String, dynamic> j) => ModelDefinition(
     id: j['id'],
     name: j['name'],
     license: j['license'],
     repository: j['repository'],
-    encoderUrl: j['encoder'],
-    decoderUrl: j['decoder'],
+    engine: j['engine'] as String? ?? sherpaEngine,
+    encoderUrl: j['encoder'] as String?,
+    decoderUrl: j['decoder'] as String?,
     joinerUrl: j['joiner'] as String?,
-    tokensUrl: j['tokens'],
+    tokensUrl: j['tokens'] as String?,
+    modelUrl: j['model'] as String?,
     vadUrl: j['vad'] as String?,
     modelType: j['model_type'] as String? ?? 'transducer',
     streaming: j['streaming'] as bool? ?? false,
+    tier: j['tier'] as String?,
+    languages: (j['languages'] as List?)?.cast<String>() ?? const [],
+    rtf: (j['rtf'] as num?)?.toDouble(),
+    sizeMb: (j['size_mb'] as num?)?.toInt(),
   );
 
   Map<String, dynamic> toJson() => {
@@ -87,28 +165,55 @@ class ModelDefinition {
     'name': name,
     'license': license,
     'repository': repository,
-    'encoder': encoderUrl,
-    'decoder': decoderUrl,
+    'engine': engine,
+    if (encoderUrl != null) 'encoder': encoderUrl,
+    if (decoderUrl != null) 'decoder': decoderUrl,
     if (joinerUrl != null) 'joiner': joinerUrl,
-    'tokens': tokensUrl,
+    if (tokensUrl != null) 'tokens': tokensUrl,
+    if (modelUrl != null) 'model': modelUrl,
     if (vadUrl != null) 'vad': vadUrl,
     'model_type': modelType,
     'streaming': streaming,
+    if (tier != null) 'tier': tier,
+    'languages': languages,
+    if (rtf != null) 'rtf': rtf,
+    if (sizeMb != null) 'size_mb': sizeMb,
   };
 
-  List<_ModelFile> get files => [
-    _ModelFile('encoder.onnx', encoderUrl),
-    _ModelFile('decoder.onnx', decoderUrl),
-    if (joinerUrl != null) _ModelFile('joiner.onnx', joinerUrl!),
-    _ModelFile('tokens.txt', tokensUrl),
-    if (vadUrl != null) _ModelFile('silero_vad.onnx', vadUrl!),
+  List<ModelFile> get files => [
+    if (isTranscribeCpp) ModelFile('model.gguf', modelUrl!),
+    if (!isTranscribeCpp) ...[
+      ModelFile('encoder.onnx', encoderUrl!),
+      ModelFile('decoder.onnx', decoderUrl!),
+      if (joinerUrl != null) ModelFile('joiner.onnx', joinerUrl!),
+      ModelFile('tokens.txt', tokensUrl!),
+    ],
+    if (vadUrl != null) ModelFile('silero_vad.onnx', vadUrl!),
   ];
+
+  @override
+  bool operator ==(Object other) => other is ModelDefinition && other.id == id;
+
+  @override
+  int get hashCode => id.hashCode;
 }
 
-class _ModelFile {
+class ModelFile {
   final String name;
   final String url;
-  const _ModelFile(this.name, this.url);
+  const ModelFile(this.name, this.url);
+}
+
+/// Progress of a model download over all its files, weighted by their sizes.
+class DownloadProgress {
+  final int receivedBytes;
+  final int totalBytes; // 0 if unknown
+  final double bytesPerSecond;
+  final String file;
+
+  const DownloadProgress(this.receivedBytes, this.totalBytes, this.bytesPerSecond, this.file);
+
+  double? get fraction => totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0, 1) : null;
 }
 
 // ─── ModelManager ────────────────────────────────────────────────────────────
@@ -144,11 +249,23 @@ class ModelManager {
 
   // ─── Catalog ───────────────────────────────────────────────────────────────
 
+  /// The model list. Debug builds, and release builds made with --dart-define=LOCAL_CATALOG=true,
+  /// read the copy bundled with the app, so catalog changes can be tried before they are pushed.
+  /// Other builds fetch the live one and fall back to the bundled copy when offline.
   static Future<List<ModelDefinition>> fetchCatalog() async {
-    final dio = Dio();
-    final resp = await dio.get<String>(_catalogUrl);
-    final list = jsonDecode(resp.data!) as List;
-    return list.map((e) => ModelDefinition.fromJson(e)).toList();
+    String data;
+    if (kDebugMode || const bool.fromEnvironment('LOCAL_CATALOG')) {
+      data = await rootBundle.loadString(_bundledCatalog);
+    } else {
+      try {
+        data = (await Dio().get<String>(_catalogUrl)).data!;
+      } catch (_) {
+        data = await rootBundle.loadString(_bundledCatalog);
+      }
+    }
+    final list = jsonDecode(data) as List;
+    // Models this device can't run are left out everywhere: slider, full list and downloads.
+    return list.map((e) => ModelDefinition.fromJson(e)).where((d) => d.isSupported).toList();
   }
 
   static Future<List<ModelDefinition>> fetchCatalogAndRefreshDownloaded() async {
@@ -164,7 +281,7 @@ class ModelManager {
 
   // ─── Download state ────────────────────────────────────────────────────────
 
-  static Future<bool> isDownloaded(String id, List<_ModelFile> files) async {
+  static Future<bool> isDownloaded(String id, List<ModelFile> files) async {
     final dir = await _dirForId(id);
     for (final f in files) {
       if (!await File('${dir.path}/${f.name}').exists()) return false;
@@ -205,7 +322,7 @@ class ModelManager {
     final selectedId = await getSelectedId();
     if (selectedId == null) return null;
     final def = await _loadMeta(selectedId);
-    if (def == null) return null;
+    if (def == null || !def.isSupported) return null;
     if (!await isDownloaded(selectedId, def.files)) return null;
     final dir = await _dirForId(selectedId);
     return (def: def, path: dir.path);
@@ -213,35 +330,74 @@ class ModelManager {
 
   // ─── Download / delete ─────────────────────────────────────────────────────
 
+  /// Size of a remote file. Hugging Face answers with a redirect that names the size in
+  /// x-linked-size; otherwise the redirect is followed and content-length is used.
+  static Future<int> _remoteSize(Dio dio, String url) async {
+    try {
+      final r = await dio.head<void>(url);
+      final linked = r.headers.value('x-linked-size');
+      return int.tryParse(linked ?? r.headers.value(Headers.contentLengthHeader) ?? '') ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   static Future<void> downloadModel({
     required ModelDefinition def,
-    required void Function(double progress, String file) onProgress,
+    required void Function(DownloadProgress progress) onProgress,
     CancelToken? cancelToken,
   }) async {
     final dir = await _dirForId(def.id);
     final dio = Dio();
     final files = def.files;
 
+    // Sizes up front, so the bar moves by bytes rather than jumping per file.
+    final sizes = await Future.wait(
+      files.map((f) async {
+        final local = File('${dir.path}/${f.name}');
+        if (await local.exists()) return await local.length();
+        return _remoteSize(dio, f.url);
+      }),
+    );
+    final total = sizes.every((s) => s > 0) ? sizes.fold<int>(0, (a, b) => a + b) : 0;
+
+    int done = 0; // bytes of finished files
+    final watch = Stopwatch()..start();
+    int sessionBytes = 0; // bytes received in this run, for the speed
+    double speed = 0;
+    int lastBytes = 0;
+    int lastMs = 0;
+
     for (int i = 0; i < files.length; i++) {
       final f = files[i];
       final dest = '${dir.path}/${f.name}';
       if (await File(dest).exists()) {
-        onProgress((i + 1) / files.length, f.name);
+        done += sizes[i];
+        onProgress(DownloadProgress(done, total, speed, f.name));
         continue;
       }
       final tmp = '$dest.tmp';
+      int fileReceived = 0;
       await dio.download(
         f.url,
         tmp,
         cancelToken: cancelToken,
-        onReceiveProgress: (received, total) {
-          if (total <= 0) return;
-          final overall = (i + received / total) / files.length;
-          onProgress(overall, f.name);
+        onReceiveProgress: (received, _) {
+          sessionBytes += received - fileReceived;
+          fileReceived = received;
+          // Speed over the last ~second.
+          final ms = watch.elapsedMilliseconds;
+          if (ms - lastMs >= 1000) {
+            speed = (sessionBytes - lastBytes) * 1000 / (ms - lastMs);
+            lastBytes = sessionBytes;
+            lastMs = ms;
+          }
+          onProgress(DownloadProgress(done + received, total, speed, f.name));
         },
       );
       await File(tmp).rename(dest);
-      onProgress((i + 1) / files.length, f.name);
+      done += sizes[i] > 0 ? sizes[i] : fileReceived;
+      onProgress(DownloadProgress(done, total, speed, f.name));
     }
 
     await _saveMeta(def);
@@ -271,6 +427,29 @@ class ModelManager {
     final prefs = await SharedPreferences.getInstance();
     final name = prefs.getString(transcriptionLanguageKey) ?? defaultTranscriptionLanguageName();
     return transcriptionLanguages.entries.firstWhere((e) => e.value == name, orElse: () => const MapEntry('en', '')).key;
+  }
+
+  /// Real-time factors measured on this phone, by model id.
+  static Future<Map<String, double>> getMeasuredRtf() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_measuredRtfKey);
+    if (raw == null) return {};
+    try {
+      return {for (final e in (jsonDecode(raw) as Map<String, dynamic>).entries) e.key: (e.value as num).toDouble()};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  /// Adds one measurement of [modelId] on this phone and returns all of them. Averaged with the
+  /// earlier ones, so one run on a hot or busy phone doesn't decide the estimate alone.
+  static Future<Map<String, double>> recordMeasuredRtf(String modelId, double rtf) async {
+    final all = await getMeasuredRtf();
+    final old = all[modelId];
+    all[modelId] = old == null ? rtf : old * 0.6 + rtf * 0.4;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_measuredRtfKey, jsonEncode(all));
+    return all;
   }
 
   static Future<String?> getSelectedId() async {

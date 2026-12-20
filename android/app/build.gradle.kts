@@ -46,6 +46,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // tool/phone_bench.sh installs (and uninstalls) its own app next to the normal one.
+            if (System.getenv("PHONE_BENCH") == "1") applicationIdSuffix = ".bench"
+        }
         release {
             signingConfig = signingConfigs.getByName(if (keystorePropertiesFile.exists()) "release" else "debug")
             isMinifyEnabled = true

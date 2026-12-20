@@ -304,3 +304,7 @@ google-services.json
 /test
 
 build/*
+
+# Local ASR test bench (kept on disk, not in git)
+asr_bench/
+/android/build/
