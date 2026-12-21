@@ -67,6 +67,10 @@ String defaultTranscriptionLanguageName() =>
 
 // ─── Model definition ────────────────────────────────────────────────────────
 
+/// Lets a test that runs on a desktop see the model list of a phone (tool/screenshot_test.dart).
+@visibleForTesting
+Abi? debugAbiOverride;
+
 /// Speech engine that runs a model.
 const sherpaEngine = 'sherpa';
 const transcribeCppEngine = 'transcribe_cpp';
@@ -76,7 +80,7 @@ const transcribeCppEngine = 'transcribe_cpp';
 /// [abi] is for tests; it defaults to the ABI the app runs as.
 bool engineSupported(String engine, [Abi? abi]) {
   if (engine != transcribeCppEngine) return true;
-  abi ??= Abi.current();
+  abi ??= debugAbiOverride ?? Abi.current();
   return const {Abi.androidArm64, Abi.androidX64, Abi.iosArm64, Abi.iosX64}.contains(abi);
 }
 

@@ -1,0 +1,58 @@
+# Redraws all store images and commits them to screenshots/ (and the website's to docs/).
+# The app's pages are drawn by a Flutter widget test, so this needs no simulator, no Mac runner
+# and no secrets. Same as running tool/screenshots.sh locally.
+
+###necessary github action repository variables:
+#FLUTTER_VERSION
+
+name: Screenshots
+
+on:
+  workflow_dispatch:
+
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Set up Flutter SDK
+        uses: flutter-actions/setup-flutter@v4
+        env:
+          FLUTTER_VERSION: ${{ vars.FLUTTER_VERSION }}
+        with:
+          channel: stable
+          version: ${{ env.FLUTTER_VERSION }}
+
+      - name: Install Dependencies
+        run: |
+          flutter pub get
+          pip install Pillow numpy
+
+      - name: Make Screenshots
+        run: tool/screenshots.sh
+        timeout-minutes: 20
+
+      - name: Upload Screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: screenshots/
+          if-no-files-found: error
+
+      - name: Commit Screenshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add screenshots docs/ss_*.png
+          if git diff --staged --quiet; then
+            echo "No screenshot changes to commit."
+          else
+            git commit -m "generate new Screenshots"
+            git pull --rebase
+            git push
+          fi
