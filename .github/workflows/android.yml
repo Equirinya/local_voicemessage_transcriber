@@ -57,6 +57,11 @@ jobs:
           cache-provider: basic
           cache-read-only: false
 
+      # setup-flutter unpacks the SDK with unzip on Windows, and the Windows
+      # runner image no longer ships unzip ("unzip: command not found").
+      - name: Install unzip
+        run: choco install unzip --no-progress -y
+
       # Step 3: Set up Flutter SDK
       - name: Set up Flutter SDK
         uses: flutter-actions/setup-flutter@v4
