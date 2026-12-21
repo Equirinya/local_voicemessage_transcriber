@@ -66,8 +66,8 @@ CAPTIONS = {
         "Transcription works offline. No account, no cloud, no tracking.",
     ),
     "start": (
-        "Pick a file, get the text",
-        "That's all there is to it.",
+        "Share a voice message from any app",
+        "Or open an audio file from your phone.",
     ),
     "models": (
         "Quick or thorough",
@@ -84,8 +84,8 @@ CAPTIONS_DE = {
         "Funktioniert offline. Kein Konto, keine Cloud, kein Tracking.",
     ),
     "start": (
-        "Datei wählen, Text lesen",
-        "Mehr ist es nicht.",
+        "Sprachnachricht aus jeder App teilen",
+        "Oder eine Audiodatei vom Handy öffnen.",
     ),
     "models": (
         "Schnell oder gründlich",
