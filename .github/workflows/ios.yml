@@ -5,8 +5,12 @@
 ### setup in appstoreconnect:
 #if not exisiting yet, create a distribution certificate: https://mzansibytes.com/2021/08/28/create-apple-developer-certificates-on-windows/, then [Convert]::ToBase64String([IO.File]::ReadAllBytes("ExportedCertificate.pfx")) | Out-File "ExportedCertificate_base64.txt"
 
-#create Identifier:  (APP-IDs/APP/) de.equirinya.chatTranscribeShorten; no capabilities needed
-#create Provisioning Profile: Distribution/App Store Connect then [Convert]::ToBase64String([IO.File]::ReadAllBytes("AppName.mobileprovision")) | Out-File "AppName_base64.txt"
+#create App Group identifier (Identifiers/App Groups): group.de.equirinya.chatTranscribeShorten
+#create Identifier:  (APP-IDs/APP/) de.equirinya.chatTranscribeShorten with the App Groups capability (the group above)
+#create Identifier:  (APP-IDs/APP/) de.equirinya.chatTranscribeShorten.ShareExtension, also with App Groups (same group)
+#   the share extension copies a shared voice message into the group's container and opens the app
+#create two Provisioning Profiles: Distribution/App Store Connect, one per identifier, then for each [Convert]::ToBase64String([IO.File]::ReadAllBytes("AppName.mobileprovision")) | Out-File "AppName_base64.txt"
+#   (a profile made before the App Groups capability was added must be regenerated)
 #create App in App Store Connect
 
 ### the same on linux (no mac or windows needed):
@@ -20,18 +24,21 @@
 #   openssl pkcs12 -export -inkey distribution.key -in distribution.pem -out distribution.p12 -name "Apple Distribution" \
 #     -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -passout pass:YOUR_P12_PASSWORD
 #   check it: openssl pkcs12 -in distribution.p12 -nokeys -passin pass:YOUR_P12_PASSWORD | openssl x509 -noout -subject -enddate
-#4. base64 without line breaks (what BUILD_CERTIFICATE_BASE64 and BUILD_PROVISION_PROFILE_BASE64 expect):
+#4. base64 without line breaks (what BUILD_CERTIFICATE_BASE64 and the two BUILD_PROVISION_PROFILE_* secrets expect):
 #   base64 -w0 distribution.p12 > distribution_base64.txt
 #   base64 -w0 YOUR_PROFILE.mobileprovision > YOUR_PROFILE_base64.txt
+#   base64 -w0 YOUR_SHARE_PROFILE.mobileprovision > YOUR_SHARE_PROFILE_base64.txt
 #5. optionally set the secrets and variables straight from the shell with the github cli (gh auth login first):
 #   gh secret set BUILD_CERTIFICATE_BASE64 < distribution_base64.txt
 #   gh secret set BUILD_PROVISION_PROFILE_BASE64 < YOUR_PROFILE_base64.txt
+#   gh secret set BUILD_PROVISION_PROFILE_SHARE_BASE64 < YOUR_SHARE_PROFILE_base64.txt
 #   gh secret set P12_PASSWORD --body "YOUR_P12_PASSWORD"
 #   gh secret set KEYCHAIN_PASSWORD --body "$(openssl rand -base64 24)"
 #   gh secret set APPSTORE_API_PRIVATE_KEY < AuthKey_XXXXXXXXXX.p8
 #   gh secret set APPSTORE_API_KEY_ID --body "XXXXXXXXXX"; gh secret set APPSTORE_ISSUER_ID --body "..."; gh secret set TEAM_ID --body "YOUR_TEAM_ID"
 #   gh variable set BUNDLE_ID --body "de.equirinya.chatTranscribeShorten"; gh variable set PROVISIONING_PROFILE_NAME --body "YOUR_PROFILE"
-#   gh variable set DEPLOYMENT_TARGET --body "15.0"
+#   gh variable set PROVISIONING_PROFILE_NAME_SHARE --body "YOUR_SHARE_PROFILE"
+#   gh variable set DEPLOYMENT_TARGET --body "16.0"   # transcribe_cpp needs iOS 16
 #   gh variable set FLUTTER_VERSION --body "3.47.9"
 #6. start the build: gh workflow run ios.yml --ref master   (follow it with: gh run watch)
 #   delete the local .key/.p12/base64 files afterwards or keep them somewhere safe; the .cer expires after a year
@@ -49,19 +56,21 @@
 #P12_PASSWORD #password for distribution certificate
 
 #BUILD_PROVISION_PROFILE_BASE64
+#BUILD_PROVISION_PROFILE_SHARE_BASE64 #profile of the share extension
 
 #KEYCHAIN_PASSWORD #can be set freely
 
 ###necessary github action repository variables:
 #BUNDLE_ID   de.equirinya.chatTranscribeShorten
 #PROVISIONING_PROFILE_NAME   name of the App Store provisioning profile
-#DEPLOYMENT_TARGET
+#PROVISIONING_PROFILE_NAME_SHARE   name of the share extension's profile (its bundle id is BUNDLE_ID + .ShareExtension)
+#DEPLOYMENT_TARGET   16.0 (transcribe_cpp needs iOS 16)
 #FLUTTER_VERSION
 
 ###make sure ios/Runner/ExportOptions-Template.plist exists
 
 ##ios/Runner.xcodeproj/project.pbxproj needs manual signing, which the ExportOption.plist should set but currently does not, see https://github.com/flutter/flutter/issues/113977
-#this project still uses automatic signing, so step 8.5 patches it on the runner from the variables above.
+#this project still uses automatic signing, so step 8.5 patches it on the runner from the variables above (Runner and Share Extension).
 #alternatively set these by hand for all configurations where the bundleIdentifier does not end in RunnerTests and drop step 8.5:
 
 #CODE_SIGN_IDENTITY = "Apple Development";
@@ -70,7 +79,7 @@
 #PRODUCT_BUNDLE_IDENTIFIER = ; #set
 #DEVELOPMENT_TEAM = "";
 #"DEVELOPMENT_TEAM[sdk=iphoneos*]" = ; #set
-#IPHONEOS_DEPLOYMENT_TARGET = 15.0;  #also the platform in ios/Podfile
+#IPHONEOS_DEPLOYMENT_TARGET = 16.0;  #also the platform in ios/Podfile (transcribe_cpp needs iOS 16)
 #PROVISIONING_PROFILE_SPECIFIER = "";
 #"PROVISIONING_PROFILE_SPECIFIER[sdk=iphoneos*]" = ""; #set
 
@@ -121,14 +130,17 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" $RUNNER_TEMP/app-signing.keychain-db
           security list-keychain -d user -s $RUNNER_TEMP/app-signing.keychain-db
 
-      # Step 5: Configure Provisioning Profile
-      - name: Configure Provisioning Profile
+      # Step 5: Configure Provisioning Profiles (app and share extension)
+      - name: Configure Provisioning Profiles
         env:
           BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
           PROVISIONING_PROFILE_NAME: ${{ vars.PROVISIONING_PROFILE_NAME }}
+          BUILD_PROVISION_PROFILE_SHARE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_SHARE_BASE64 }}
+          PROVISIONING_PROFILE_NAME_SHARE: ${{ vars.PROVISIONING_PROFILE_NAME_SHARE }}
         run: |
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           echo "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/"$PROVISIONING_PROFILE_NAME".mobileprovision
+          echo "$BUILD_PROVISION_PROFILE_SHARE_BASE64" | base64 --decode > ~/Library/MobileDevice/Provisioning\ Profiles/"$PROVISIONING_PROFILE_NAME_SHARE".mobileprovision
 
       # Step 6: Configure Distribution Certificate
       - name: Configure Distribution Certificate
@@ -162,6 +174,8 @@ jobs:
           EXPORT_DESTINATION: "export"
           BUNDLE_ID: ${{ vars.BUNDLE_ID }}
           PROVISIONING_PROFILE: ${{ vars.PROVISIONING_PROFILE_NAME }}
+          BUNDLE_ID_SHARE: ${{ vars.BUNDLE_ID }}.ShareExtension
+          PROVISIONING_PROFILE_SHARE: ${{ vars.PROVISIONING_PROFILE_NAME_SHARE }}
           TEAM_ID: ${{ secrets.TEAM_ID }}
         run: |
           envsubst < ios/Runner/ExportOptions-Template.plist > ios/Runner/ExportOptions.plist
@@ -172,6 +186,7 @@ jobs:
           BUNDLE_ID: ${{ vars.BUNDLE_ID }}
           TEAM_ID: ${{ secrets.TEAM_ID }}
           PROVISIONING_PROFILE_NAME: ${{ vars.PROVISIONING_PROFILE_NAME }}
+          PROVISIONING_PROFILE_NAME_SHARE: ${{ vars.PROVISIONING_PROFILE_NAME_SHARE }}
           DEPLOYMENT_TARGET: ${{ vars.DEPLOYMENT_TARGET }}
         run: |
           pip install pbxproj --break-system-packages
@@ -183,6 +198,7 @@ jobs:
           bundle_id     = os.environ['BUNDLE_ID']
           team_id       = os.environ['TEAM_ID']
           pp_name       = os.environ['PROVISIONING_PROFILE_NAME']
+          pp_name_share = os.environ['PROVISIONING_PROFILE_NAME_SHARE']
           deploy_target = os.environ['DEPLOYMENT_TARGET']
           
           project = XcodeProject.load('ios/Runner.xcodeproj/project.pbxproj')
@@ -204,6 +220,16 @@ jobs:
             pp_name,     # provisioning_profile_specifier
             target_name='Runner'
           )
+
+          # The share extension: its bundle id must be the app's plus one more
+          # component, because the extension finds the app by dropping it.
+          share = 'Share Extension'
+          project.add_flags('CODE_SIGN_STYLE', 'Manual', target_name=share)
+          project.add_flags('CODE_SIGN_IDENTITY', 'Apple Development', target_name=share)
+          project.add_flags('PRODUCT_BUNDLE_IDENTIFIER', bundle_id + '.ShareExtension', target_name=share)
+          project.add_flags('DEVELOPMENT_TEAM', team_id, target_name=share)
+          project.add_flags('IPHONEOS_DEPLOYMENT_TARGET', deploy_target, target_name=share)
+          project.add_code_sign('Apple Distribution', team_id, '', pp_name_share, target_name=share)
           
           project.save()
           print("project.pbxproj patched successfully")

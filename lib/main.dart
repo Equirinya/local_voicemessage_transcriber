@@ -6,9 +6,8 @@ import 'package:audio_waveforms/audio_waveforms.dart';
 import 'package:chat_transcribe_shorten/settings_page.dart';
 import 'package:chat_transcribe_shorten/transcribe_page.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_sharing_intent/flutter_sharing_intent.dart';
+import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 import 'package:system_theme/system_theme.dart';
 import 'package:file_picker/file_picker.dart';
@@ -53,7 +52,12 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  late StreamSubscription _intentDataStreamSubscription;
+  StreamSubscription<List<SharedMediaFile>>? _intentDataStreamSubscription;
+
+  /// receive_sharing_intent delivers a share that started the app twice, through
+  /// getInitialMedia() and the stream. The second one within a few seconds is dropped.
+  String? _lastSharedPath;
+  DateTime? _lastSharedAt;
 
   bool initialized = false;
 
@@ -100,7 +104,7 @@ class _HomePageState extends State<HomePage> {
 
   dispose() {
     super.dispose();
-    _intentDataStreamSubscription.cancel();
+    _intentDataStreamSubscription?.cancel();
     playerStateSubscription?.cancel();
     playerDurationSubscription?.cancel();
     playerCompletionSubscription?.cancel();
@@ -136,28 +140,17 @@ class _HomePageState extends State<HomePage> {
   void asyncInit() async {
     final active = await ModelManager.getActiveModel();
 
-    // For sharing images coming from outside the app while the app is in the memory
-    _intentDataStreamSubscription = FlutterSharingIntent.instance.getMediaStream().listen(
-      (value) {
-        newFile(value.firstOrNull?.value);
-        if (kDebugMode || true) {
-          print("Shared: getMediaStream ${value.map((f) => f.value).join(",")}");
-        }
-      },
-      onError: (err) {
-        if (kDebugMode || true) {
-          print("getIntentDataStream error: $err");
-        }
-      },
+    // A voice message shared into the app while it is running
+    _intentDataStreamSubscription = ReceiveSharingIntent.instance.getMediaStream().listen(
+      _handleShared,
+      onError: (err) => debugPrint("Share stream error: $err"),
     );
 
-    // For sharing images coming from outside the app while the app is closed
-    FlutterSharingIntent.instance.getInitialSharing().then((value) {
-      if (kDebugMode || true) {
-        print("Shared: getInitialMedia ${value.map((f) => f.value).join(",")}");
-      }
-      newFile(value.firstOrNull?.value);
-    });
+    // A voice message whose share started the app
+    ReceiveSharingIntent.instance.getInitialMedia().then((value) {
+      _handleShared(value);
+      ReceiveSharingIntent.instance.reset();
+    }).catchError((err) => debugPrint("Initial share error: $err"));
 
     _attachPlayer();
 
@@ -182,6 +175,20 @@ class _HomePageState extends State<HomePage> {
       summary = null;
       selectedText = 0;
     });
+  }
+
+  void _handleShared(List<SharedMediaFile> shared) {
+    debugPrint("Shared: ${shared.map((f) => f.path).join(",")}");
+    final path = shared
+        .where((f) => f.type != SharedMediaType.text && f.type != SharedMediaType.url)
+        .firstOrNull
+        ?.path;
+    if (path == null || !mounted) return;
+    final now = DateTime.now();
+    if (path == _lastSharedPath && _lastSharedAt != null && now.difference(_lastSharedAt!) < const Duration(seconds: 5)) return;
+    _lastSharedPath = path;
+    _lastSharedAt = now;
+    newFile(path);
   }
 
   Future<void> newFile(String? path) async {
@@ -406,7 +413,9 @@ class _HomePageState extends State<HomePage> {
                             const SizedBox(height: 16),
                             FilledButton.icon(
                               onPressed: () async {
-                                final result = await FilePicker.pickFiles(type: FileType.audio, allowMultiple: false);
+                                // On iOS FileType.audio opens the Apple Music library, which holds
+                                // no voice messages, so show the Files app there instead.
+                                final result = await FilePicker.pickFiles(type: Platform.isIOS ? FileType.any : FileType.audio, allowMultiple: false);
                                 final path = result?.files.single.path;
                                 if (path != null) newFile(path);
                               },

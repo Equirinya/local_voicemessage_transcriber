@@ -31,7 +31,11 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.6
-  flutter_sharing_intent: ^2.0.4
+  # Vendored from Couple Planner: receive_sharing_intent 1.8.1 with fixes for
+  # shares that were lost on a cold start or crashed the app; each change is
+  # marked "Patched" in packages/receive_sharing_intent (here also: audio on iOS).
+  receive_sharing_intent:
+    path: packages/receive_sharing_intent
   system_theme: ^3.2.0
   audio_waveforms: ^2.0.2
 
