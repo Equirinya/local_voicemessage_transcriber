@@ -308,3 +308,11 @@ build/*
 # Local ASR test bench (kept on disk, not in git)
 asr_bench/
 /android/build/
+
+# Local only, not needed to build the app
+TODO.md
+pending_model_urls.json
+integration_test/
+tool/phone_bench.sh
+tool/score_phone_bench.py
+store/
